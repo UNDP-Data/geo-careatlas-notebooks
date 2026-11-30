@@ -1,0 +1,9 @@
+# Managed by CareAtlas. Edit through the app settings page where possible.
+title = "Latin America and the Caribbean"
+description = "Care Atlas implementation of the Care Georeferencing Tool in Latin America and the Caribbean"
+visibility = "restricted"
+
+[members]
+owners = ["danidlsa"]
+editors = []
+viewers = []
