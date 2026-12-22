@@ -695,12 +695,14 @@ def _(CartoStyle, Map, MaplibreBasemap, anywidget, mo):
                 "Sensenti": {"longitude": -88.925, "latitude": 14.525, "zoom": 11.0}}
     mapa = Map(
         layers=[],
-        basemap=MaplibreBasemap(style=CartoStyle.Voyager),  # calles, parques y agua con color; más legible que Positron
+        basemap=MaplibreBasemap(style=CartoStyle.Voyager),  
         view_state=ENCUADRE["DC"],
         show_tooltip=True,
         show_side_panel=False,
         height=640,
     )
+
+    mapa._css = str(mapa._css) + ' div:has(> div > button[aria-label="Select BBox"]) { display: none !important; }'
 
     class _IdsCapas(anywidget.AnyWidget):
         _esm = """
