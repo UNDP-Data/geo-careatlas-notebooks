@@ -26,10 +26,13 @@ def _():
     from lonboard.basemap import CartoStyle, MaplibreBasemap
 
     return (
+        BitmapTileLayer,
         CartoStyle,
         Map,
         MaplibreBasemap,
         Path,
+        PolygonLayer,
+        ScatterplotLayer,
         ThreadPoolExecutor,
         anywidget,
         json,
@@ -273,7 +276,20 @@ def _():
     def rgba(h, a=255):
         return [int(h[i:i + 2], 16) for i in (1, 3, 5)] + [a]
 
-    return BANDAS, NOMBRE_FUENTE, POB, UMBRAL_MIN
+    return (
+        BANDAS,
+        DESIERTO,
+        GESTION,
+        GRIS,
+        GRUPO_FUENTE,
+        MUNICIPIOS,
+        NOMBRE_FUENTE,
+        POB,
+        RAMPA,
+        UMBRAL_MIN,
+        num,
+        rgba,
+    )
 
 
 @app.cell
@@ -413,7 +429,14 @@ def _(NOMBRE_FUENTE, capas, np, pa, pd, shapely):
     # adultas mayores y personas con discapacidad): su tiempo de viaje no es interpretable
     sin_oferta = {(p, m) for p in unidades for m in ("DC", "Sensenti")
                   if not ((oferta["pob"] == p) & (oferta["municipio"] == m)).any()}
-    return colonias, oferta, sin_oferta, unidades
+    return (
+        colonias,
+        geom_colonias,
+        oferta,
+        sin_oferta,
+        tablas_unidades,
+        unidades,
+    )
 
 
 @app.cell
@@ -613,6 +636,7 @@ def _(coincide, colonias, get_busqueda, oferta, pob):
         _cen = list(zip(_o["lat"], _o["lng"]))
     busqueda = {"tipo": _b[0] if _b else None, "consulta": _b[1] if _b else "", "colonias": _ix,
                 "centros": set(_cen), "n_centros": len(_cen)}
+    return (busqueda,)
 
 
 @app.cell
@@ -687,6 +711,227 @@ def _(CartoStyle, Map, MaplibreBasemap, anywidget, mo):
         } };"""
 
     mo.vstack([mo.ui.anywidget(_IdsCapas()), mapa])
+    return ENCUADRE, mapa
+
+
+@app.cell
+def _(ENCUADRE, mapa, sel_mun):
+    # lleva el mapa al municipio elegido (en su propia celda: solo se mueve cuando cambia esa opción)
+    mapa.fly_to(**ENCUADRE[sel_mun.value], duration=1500)
+
+
+@app.cell
+def _(GESTION, GRUPO_FUENTE, mo, num, oferta, pob, sel_color):
+    # Centros de la población elegida (un punto por ubicación: varios centros pueden compartir
+    # coordenadas) y leyenda de centros con casillas: al desmarcar un tipo, sus centros se ocultan
+    # del mapa. Las casillas vuelven a marcarse al cambiar la población o el color de los centros.
+    centros_pob = (oferta[oferta["pob"] == pob].groupby(["lat", "lng"], as_index=False, sort=False)
+                   .agg(nombre=("nombre", lambda x: " · ".join(dict.fromkeys(n for n in x if n)) or "Sin nombre"),
+                        fuente=("fuente_txt", lambda x: " · ".join(dict.fromkeys(x))), grupo=("grupo", "first"),
+                        gestion=("gestion", "first"),
+                        tipo=("tipo", lambda x: " · ".join(dict.fromkeys(t for t in x if t)) or "—"),
+                        municipio=("municipio", "first")))
+    _colores = GESTION if sel_color.value == "gestion" else GRUPO_FUENTE
+    _n = centros_pob[sel_color.value].value_counts()
+    ley_centros = mo.ui.dictionary({
+        g: mo.ui.checkbox(value=True, label=(
+            f"<span style='display:inline-block;width:12px;height:12px;border-radius:50%;background:{c};"
+            f"border:1px solid #172334;vertical-align:-1px;margin-right:4px'></span>{g} ({num(_n[g])})"))
+        for g, c in _colores.items() if g in _n.index})
+    return centros_pob, ley_centros
+
+
+@app.cell
+def _(
+    BANDAS,
+    BitmapTileLayer,
+    DESIERTO,
+    GESTION,
+    GRIS,
+    GRUPO_FUENTE,
+    MUNICIPIOS,
+    POB,
+    PolygonLayer,
+    RAMPA,
+    ScatterplotLayer,
+    busqueda,
+    centros_pob,
+    chk_centros,
+    chk_colonias,
+    chk_unidades,
+    colonias,
+    geom_colonias,
+    json,
+    ley_centros,
+    mapa,
+    mo,
+    np,
+    num,
+    pa,
+    pob,
+    rgba,
+    sel_base,
+    sel_color,
+    sel_vista,
+    shapely,
+    sl_opac,
+    tablas_unidades,
+    unidades,
+):
+    # ---------------- CAPAS DEL MAPA ----------------
+    vista = sel_vista.value
+    uni = unidades[pob]
+    _op = sl_opac.value
+    _a_col, _a_gris = int(255 * _op), int(120 * _op)
+    _geo_campo = pa.field("geometry", pa.binary(), metadata={
+        b"ARROW:extension:name": b"geoarrow.wkb",
+        b"ARROW:extension:metadata": json.dumps({"crs": "EPSG:4326"}).encode()})
+
+    def _tabla(info, geometria):
+        """Tabla para el mapa: columnas de texto (el globo de información) y la geometría."""
+        cols = [pa.array([str(x) for x in v], type=pa.string()) for v in info.values()]
+        return pa.table(cols + [pa.array(geometria, type=pa.binary())],
+                        schema=pa.schema([pa.field(k, pa.string()) for k in info] + [_geo_campo]))
+
+    # relleno de las unidades según la vista
+    _cortes = np.array([])
+    if vista == "personas":
+        _v = uni["personas"].to_numpy()
+        _cortes = np.unique(np.quantile(_v, [0.2, 0.4, 0.6, 0.8]).round(0))
+        _cortes = _cortes[_cortes >= 1]
+        _rampa = RAMPA[-(len(_cortes) + 1):]
+        _fill = np.array([rgba(_rampa[c], _a_col) for c in np.searchsorted(_cortes, _v, side="right")], dtype=np.uint8)
+    elif vista == "tiempo":
+        _fill = np.array([rgba(BANDAS[b], _a_col) for b in uni["banda"]], dtype=np.uint8)
+    else:
+        _fill = np.array([rgba(DESIERTO, _a_col) if d else rgba(GRIS, _a_gris) for d in uni["desierto"]], dtype=np.uint8)
+
+    _minutos = np.where(uni["banda"] == list(BANDAS)[5], "sin centros identificados en el municipio",
+                        np.where(uni["minutos"] > 60, "más de 60", uni["minutos"].round(0).astype("int64").astype(str)))
+    _info = {
+        "Unidad": ["Segmento censal (Censo 2013)" if pob == "discapacidad" else "Hexágono de unas 10 ha"] * len(uni),
+        "Municipio": uni["municipio"].map(MUNICIPIOS),
+        "Colonia": uni["colonia"].replace("", "fuera de las colonias delimitadas"),
+        POB[pob]["nombre"]: uni["personas"].round(0).astype("int64"),
+        "Minutos a pie al centro más cercano": _minutos,
+        "Centro más cercano": np.where((uni["banda"] == list(BANDAS)[5]) | (uni["centro"] == ""), "—", uni["centro"]),
+        "Desierto de cuidado": np.where(uni["desierto"], "Sí", "No"),
+    }
+    _tablas, _rellenos, _bordes, _anchos = [], [], [], []
+    if chk_unidades.value:
+        _tablas.append(_tabla(_info, tablas_unidades[pob]["geometry"].to_pylist()))
+        _rellenos.append(_fill)
+        _bordes.append(np.tile(np.array([255, 255, 255, int(150 * _op)], dtype=np.uint8), (len(uni), 1)))
+        _anchos.append(np.full(len(uni), 0.4, dtype=np.float32))
+    if chk_colonias.value:
+        # solo el contorno, encima de las unidades (todo va en UNA capa de polígonos: dentro de
+        # marimo, lonboard dibuja una sola capa por tipo)
+        _n = len(colonias)
+        _tablas.append(_tabla({k: (colonias["colonia"] if k == "Colonia" else
+                                   colonias["municipio"].map(MUNICIPIOS) if k == "Municipio" else
+                                   ["Colonia o barrio"] * _n if k == "Unidad" else ["—"] * _n) for k in _info},
+                              shapely.to_wkb(geom_colonias)))
+        _rellenos.append(np.zeros((_n, 4), dtype=np.uint8))
+        _bordes.append(np.tile(np.array(rgba("#172334", 200), dtype=np.uint8), (_n, 1)))
+        _anchos.append(np.full(_n, 0.8, dtype=np.float32))
+    # colonias encontradas con el buscador o elegidas en la tabla: contorno oscuro grueso
+    _ix = busqueda["colonias"]
+    if _ix:
+        _k = len(_ix)
+        _tablas.append(_tabla({k: (list(colonias["colonia"].iloc[_ix]) if k == "Colonia" else
+                                   list(colonias["municipio"].iloc[_ix].map(MUNICIPIOS)) if k == "Municipio" else
+                                   ["Colonia encontrada"] * _k if k == "Unidad" else ["—"] * _k) for k in _info},
+                              list(shapely.to_wkb(geom_colonias[_ix]))))
+        _rellenos.append(np.tile(np.array(rgba("#172334", 25), dtype=np.uint8), (_k, 1)))
+        _bordes.append(np.tile(np.array(rgba("#172334"), dtype=np.uint8), (_k, 1)))
+        _anchos.append(np.full(_k, 4.0, dtype=np.float32))
+    _capas = []
+    if sel_base.value != "calles":
+        _capas.append(BitmapTileLayer(
+            data=f"https://server.arcgisonline.com/ArcGIS/rest/services/{sel_base.value}/MapServer/tile/{{z}}/{{y}}/{{x}}",
+            tile_size=256, max_zoom=19, min_zoom=0))
+    if _tablas:
+        _capas.append(PolygonLayer(table=pa.concat_tables(_tablas).combine_chunks(), get_fill_color=np.concatenate(_rellenos),
+                                   get_line_color=np.concatenate(_bordes), get_line_width=np.concatenate(_anchos),
+                                   line_width_units="pixels", pickable=True, auto_highlight=True))
+    _colores = GESTION if sel_color.value == "gestion" else GRUPO_FUENTE
+    _claros = {"#FFC20E", "#C9CED6", "#F28CB1", "#6CC5EA"}   # colores claros: borde oscuro; los oscuros llevan borde blanco
+    # centros de los tipos marcados en la leyenda
+    _visibles = [g for g, v in ley_centros.value.items() if v]
+    _c = centros_pob[centros_pob[sel_color.value].isin(_visibles)].reset_index(drop=True)
+    # centros encontrados con el buscador: más grandes y con borde celeste
+    _hit = np.array([(a, b) in busqueda["centros"] for a, b in zip(_c["lat"], _c["lng"])], dtype=bool)
+    if chk_centros.value and len(_c):
+        _capas.append(ScatterplotLayer(
+            table=_tabla({"Centro": _c["nombre"], "Gestión": _c["gestion"], "Fuente": _c["fuente"], "Tipo": _c["tipo"],
+                          "Municipio": _c["municipio"].map(MUNICIPIOS)},
+                         shapely.to_wkb(shapely.points(_c["lng"].to_numpy(), _c["lat"].to_numpy()))),
+            get_fill_color=np.array([rgba(_colores[g]) for g in _c[sel_color.value]], dtype=np.uint8),
+            get_line_color=np.array([rgba("#00A8E8" if h else "#172334" if _colores[g] in _claros else "#FFFFFF")
+                                     for g, h in zip(_c[sel_color.value], _hit)], dtype=np.uint8),
+            stroked=True, get_line_width=np.where(_hit, 3.5, 1.4).astype(np.float32), line_width_units="pixels",
+            radius_units="pixels", get_radius=np.where(_hit, 10, 5).astype(np.float32), radius_min_pixels=3,
+            pickable=True, auto_highlight=True))
+    mapa.layers = _capas
+
+    # ---------------- LEYENDA ----------------
+    def _fila(color, texto, redondo=False, borde="#888"):
+        return (f"<div style='display:flex;align-items:center;gap:7px'>"
+                f"<span style='flex:none;width:14px;height:14px;background:{color};border:1px solid {borde};"
+                f"border-radius:{'50%' if redondo else '3px'}'></span><span>{texto}</span></div>")
+
+    _salto = "<div style='flex-basis:100%;height:2px'></div>"
+    _ley = ""
+    if chk_unidades.value and vista == "desierto":
+        _ley = _fila(DESIERTO, "Desierto de cuidado") + _fila(GRIS, "Fuera de desierto de cuidado")
+    elif chk_unidades.value and vista == "tiempo":
+        _ley = "".join(_fila(c, b) for b, c in BANDAS.items() if b in set(uni["banda"]))
+    elif chk_unidades.value:
+        _k = [int(x) for x in _cortes]
+        _etq = ([f"Menos de {_k[0]}"] + [f"{a} a {b - 1}" if b - 1 > a else f"{a}" for a, b in zip(_k[:-1], _k[1:])]
+                + [f"{_k[-1]} o más"]) if _k else ["1 o más"]
+        _ley = "".join(_fila(c, t) for c, t in zip(_rampa, _etq))
+    if chk_colonias.value:
+        _ley += _salto + _fila("transparent", "Límite de colonia o barrio", borde="#172334")
+    if busqueda["tipo"] == "texto":
+        _nc = colonias["colonia"].iloc[_ix].nunique()
+        _ley += _salto + (f"<span>Búsqueda «{busqueda['consulta']}»: {_nc} {'colonia' if _nc == 1 else 'colonias'} y "
+                          f"{busqueda['n_centros']} {'centro' if busqueda['n_centros'] == 1 else 'centros'} que atienden "
+                          f"a {POB[pob]['corto']}</span>")
+    _nombres = set(zip(colonias["colonia"].iloc[_ix], colonias["municipio"].iloc[_ix]))
+    if len(_nombres) == 1:
+        _nom, _mun = next(iter(_nombres))
+        _u = uni[(uni["colonia"] == _nom) & (uni["municipio"] == _mun)]
+        _ley += _salto + _fila("transparent", f"<b>{_nom}</b>: aproximadamente {num(_u['personas'].sum())} {POB[pob]['corto']}, de "
+                               f"las cuales aproximadamente {num(_u.loc[_u['desierto'], 'personas'].sum())} residen en desiertos de "
+                               f"cuidado", borde="#172334;border-width:3px")
+    elif _nombres:
+        _ley += _fila("transparent", "Colonias encontradas", borde="#172334;border-width:3px")
+    if busqueda["n_centros"] and chk_centros.value:
+        _ley += _fila("transparent", "Centros encontrados", True, "#00A8E8;border-width:3px")
+    if sel_base.value != "calles":
+        _ley += _salto + ("<span>Mapa base: Esri, Maxar, Earthstar Geographics</span>" if sel_base.value == "World_Imagery"
+                          else "<span>Mapa base: Esri, HERE, Garmin, OpenStreetMap y comunidad de usuarios de SIG</span>")
+    _titulo = {"desierto": "Desiertos de cuidado", "tiempo": "Tiempo a pie al centro más cercano",
+               "personas": f"{POB[pob]['corto'].capitalize()} por unidad territorial"}[vista]
+    _ley_c = mo.hstack(
+        [mo.Html("<span class='nota' style='font-size:.95rem;font-weight:600'>Centros, según "
+                 + ("tipo de gestión" if sel_color.value == "gestion" else "fuente del registro")
+                 + ":</span>")]
+        + [ley_centros[g] for g in ley_centros.value], justify="start", gap=1.2, wrap=True)
+    mo.vstack([
+        mo.Html(f"<div class='nota' style='font-size:.95rem'><div style='font-weight:700;margin-bottom:6px'>{_titulo}</div>"
+                f"<div style='display:flex;flex-wrap:wrap;column-gap:18px;row-gap:4px'>{_ley}</div></div>"),
+        *([_ley_c] if chk_centros.value and len(ley_centros.value) else []),
+        mo.md(
+        f"<span class='nota' style='font-size:.9rem'>"
+        + ("Cada unidad es un segmento censal del Censo 2013; en las zonas rurales son muy extensos. "
+           if pob == "discapacidad" else "Cada unidad es un hexágono de unas 10 hectáreas. ")
+        + f"Se muestran las {num(len(uni))} unidades con población estimada. Los puntos son los centros "
+          "identificados que atienden a esta población; puede haber iniciativas comunitarias sin registro que no "
+          "figuran en el mapa. Entre paréntesis, cuántas ubicaciones hay de cada tipo; desmarque un tipo para ocultarlo. Pase el cursor sobre una unidad o un centro "
+          "para consultar sus datos.</span>"),
+    ], gap=0.5)
 
 
 @app.cell
