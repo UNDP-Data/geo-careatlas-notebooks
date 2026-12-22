@@ -175,7 +175,7 @@ def _(mo):
     """)
 
     def seccion(titulo, bajada=""):
-        """Encabezado de sección: título y bajada."""
+        """Resultados del primer piloto de georreferenciación de cuidados en Honduras."""
         return mo.Html(f"<div class='seccion'><h2>{titulo}</h2>"
                        + (f"<div class='bajada'>{bajada}</div>" if bajada else "") + "</div>")
 
